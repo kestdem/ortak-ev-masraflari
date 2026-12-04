@@ -1,0 +1,5 @@
+/target/
+/dist/
+/.superpowers/
+/mon-maneg/
+.DS_Store
