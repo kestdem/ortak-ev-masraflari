@@ -13,136 +13,80 @@
 <body class="light-mode">
     <div id="app"></div>
 
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-        import {
-            getAuth,
-            onAuthStateChanged,
-            signInWithEmailAndPassword,
-            createUserWithEmailAndPassword,
-            sendPasswordResetEmail,
-            signInWithPopup,
-            GoogleAuthProvider,
-            signOut
-        } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-        import {
-            getFirestore,
-            doc,
-            getDoc,
-            setDoc,
-            updateDoc,
-            deleteDoc,
-            collection,
-            getDocs,
-            arrayUnion
-        } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+    <!-- Firebase SDK (v10.7.1 compat: App, Auth, Firestore) -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
 
-        // IMPORTANT: Populate with your home-manager-11622 Web App config
+    <script>
         const firebaseConfig = {
-            apiKey: "YOUR_API_KEY",
+            apiKey: "AIzaSyBug1CdFD1_xhiJgIh4t_LIQhfJcuTjYhM",
             authDomain: "home-manager-11622.firebaseapp.com",
             projectId: "home-manager-11622",
             storageBucket: "home-manager-11622.firebasestorage.app",
-            messagingSenderId: "YOUR_SENDER_ID",
-            appId: "YOUR_APP_ID"
+            messagingSenderId: "965783245380",
+            appId: "1:965783245380:web:724e37a4d7b5a269c1e211"
         };
 
-        let app = null;
-        let auth = null;
-        let db = null;
-
-        if (firebaseConfig.apiKey !== "YOUR_API_KEY") {
-            app = initializeApp(firebaseConfig);
-            auth = getAuth(app);
-            db = getFirestore(app);
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
         }
 
-        function ensureFirebase() {
-            if (!app || !auth || !db) {
-                throw new Error("Firebase yapılandırılmamış. Lütfen index.html içindeki firebaseConfig alanını doldurun.");
-            }
-        }
-
-        function docRefFromPath(path) {
-            const segments = path.split("/").filter(Boolean);
-            return doc(db, ...segments);
-        }
-
-        function colRefFromPath(path) {
-            const segments = path.split("/").filter(Boolean);
-            return collection(db, ...segments);
-        }
+        const db = firebase.firestore();
 
         window.evkasaBridge = {
             currentUser: function () {
-                if (!auth) return null;
-                const u = auth.currentUser;
+                const u = firebase.auth().currentUser;
                 return u ? JSON.stringify({ uid: u.uid, email: u.email || "" }) : null;
             },
             waitForAuth: function () {
                 return new Promise((resolve) => {
-                    if (!auth) return resolve("");
-                    const unsub = onAuthStateChanged(auth, (u) => {
+                    const unsub = firebase.auth().onAuthStateChanged((u) => {
                         unsub();
                         resolve(u ? JSON.stringify({ uid: u.uid, email: u.email || "" }) : "");
                     });
                 });
             },
             signIn: async function (email, password) {
-                ensureFirebase();
-                const cred = await signInWithEmailAndPassword(auth, email, password);
+                const cred = await firebase.auth().signInWithEmailAndPassword(email, password);
                 return JSON.stringify({ uid: cred.user.uid, email: cred.user.email || "" });
             },
             signUp: async function (email, password) {
-                ensureFirebase();
-                const cred = await createUserWithEmailAndPassword(auth, email, password);
+                const cred = await firebase.auth().createUserWithEmailAndPassword(email, password);
                 return JSON.stringify({ uid: cred.user.uid, email: cred.user.email || "" });
             },
             signInWithGoogle: async function () {
-                ensureFirebase();
-                const provider = new GoogleAuthProvider();
-                const result = await signInWithPopup(auth, provider);
-                return JSON.stringify({ uid: result.user.uid, email: result.user.email || "" });
+                const provider = new firebase.auth.GoogleAuthProvider();
+                const cred = await firebase.auth().signInWithPopup(provider);
+                return JSON.stringify({ uid: cred.user.uid, email: cred.user.email || "" });
             },
             sendPasswordReset: async function (email) {
-                ensureFirebase();
-                await sendPasswordResetEmail(auth, email);
+                await firebase.auth().sendPasswordResetEmail(email);
             },
             signOut: async function () {
-                ensureFirebase();
-                await signOut(auth);
+                await firebase.auth().signOut();
             },
-            getDocJson: async function (path) {
-                ensureFirebase();
-                const snap = await getDoc(docRefFromPath(path));
-                return snap.exists() ? JSON.stringify(snap.data()) : "";
+            getDocJson: async function (docPath) {
+                const snap = await db.doc(docPath).get();
+                if (!snap.exists) return "";
+                return JSON.stringify(snap.data());
             },
-            setDocJson: async function (path, jsonStr) {
-                ensureFirebase();
-                await setDoc(docRefFromPath(path), JSON.parse(jsonStr));
+            setDocJson: async function (docPath, jsonStr) {
+                await db.doc(docPath).set(JSON.parse(jsonStr));
             },
-            addHouseMemberUid: async function (houseId, uid) {
-                ensureFirebase();
-                await updateDoc(doc(db, "houses", houseId), {
-                    memberUids: arrayUnion(uid)
-                });
+            deleteDocPath: async function (docPath) {
+                await db.doc(docPath).delete();
             },
-            getCollectionJson: async function (path) {
-                ensureFirebase();
-                const snap = await getDocs(colRefFromPath(path));
+            getCollectionJson: async function (colPath) {
+                const snap = await db.collection(colPath).get();
                 const out = {};
-                snap.forEach((d) => {
-                    out[d.id] = d.data();
+                snap.forEach((doc) => {
+                    out[doc.id] = doc.data();
                 });
                 return JSON.stringify(out);
             },
-            deleteDocPath: async function (path) {
-                ensureFirebase();
-                await deleteDoc(docRefFromPath(path));
-            },
-            newKey: function (path) {
-                ensureFirebase();
-                return doc(colRefFromPath(path)).id;
+            newDocId: function (colPath) {
+                return db.collection(colPath).doc().id;
             }
         };
     </script>

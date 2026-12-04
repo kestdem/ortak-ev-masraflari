@@ -76,6 +76,25 @@ pub fn AuthView(state: AppState) -> impl IntoView {
         });
     };
 
+    let on_google = move |_| {
+        if busy.get() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            match sign_in_with_google().await {
+                Ok(user) => {
+                    if let Ok(Some(hid)) = fetch_user_house_id(&user.uid).await {
+                        state.house_id.set(Some(hid));
+                    }
+                    state.user.set(Some(user));
+                }
+                Err(err) => state.notify(err, true),
+            }
+            busy.set(false);
+        });
+    };
+
     let on_reset = move |_| {
         let em = email.get().trim().to_string();
         let lang = state.lang.get();
@@ -98,25 +117,6 @@ pub fn AuthView(state: AppState) -> impl IntoView {
                 ),
                 Err(e) => state.notify(e, true),
             }
-        });
-    };
-
-    let on_google = move |_| {
-        if busy.get() {
-            return;
-        }
-        busy.set(true);
-        spawn_local(async move {
-            match sign_in_with_google().await {
-                Ok(user) => {
-                    if let Ok(Some(hid)) = fetch_user_house_id(&user.uid).await {
-                        state.house_id.set(Some(hid));
-                    }
-                    state.user.set(Some(user));
-                }
-                Err(err) => state.notify(err, true),
-            }
-            busy.set(false);
         });
     };
 
@@ -212,17 +212,20 @@ pub fn AuthView(state: AppState) -> impl IntoView {
                     </button>
                 </form>
 
-                <div style="margin-top: 0.75rem;">
-                    <button
-                        type="button"
-                        class="action-btn secondary"
-                        style="width: 100%; justify-content: center;"
-                        disabled=move || busy.get()
-                        on:click=on_google
-                    >
-                        {move || t(state.lang.get(), "Google ile Giriş Yap", "Sign in with Google")}
-                    </button>
+                <div style="margin: 1rem 0; text-align: center; color: var(--text-muted); font-size: 0.82rem;">
+                    {move || t(state.lang.get(), "veya", "or")}
                 </div>
+
+                <button
+                    type="button"
+                    class="action-btn secondary"
+                    style="width: 100%; justify-content: center;"
+                    disabled=move || busy.get()
+                    on:click=on_google
+                >
+                    <span>"G"</span>
+                    <span>{move || t(state.lang.get(), "Google ile Devam Et", "Continue with Google")}</span>
+                </button>
             </div>
         </div>
     }
