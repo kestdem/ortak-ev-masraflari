@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EvKasa - Ortak Ev Masrafları</title>
+    <link data-trunk rel="css" href="styles.css">
+    <link data-trunk rel="rust" data-wasm-opt="0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@600;700;800&display=swap" rel="stylesheet">
+</head>
+<body class="light-mode">
+    <div id="app"></div>
+
+    <!-- Firebase SDK (v10.7.1 compat, same as mon-maneg) -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+
+    <script>
+        // IMPORTANT: Replace with your own Firebase project configuration
+        const firebaseConfig = {
+            apiKey: "YOUR_API_KEY",
+            authDomain: "YOUR_PROJECT.firebaseapp.com",
+            databaseURL: "https://YOUR_PROJECT-default-rtdb.europe-west1.firebasedatabase.app",
+            projectId: "YOUR_PROJECT",
+            storageBucket: "YOUR_PROJECT.firebasestorage.app",
+            messagingSenderId: "YOUR_SENDER_ID",
+            appId: "YOUR_APP_ID"
+        };
+
+        if (!firebase.apps.length && firebaseConfig.apiKey !== "YOUR_API_KEY") {
+            firebase.initializeApp(firebaseConfig);
+        }
+
+        function ensureFirebase() {
+            if (!firebase.apps.length) {
+                throw new Error("Firebase yapılandırılmamış. Lütfen index.html içindeki firebaseConfig alanını doldurun.");
+            }
+        }
+
+        window.evkasaBridge = {
+            currentUser: function () {
+                if (!firebase.apps.length) return null;
+                const u = firebase.auth().currentUser;
+                return u ? JSON.stringify({ uid: u.uid, email: u.email || "" }) : null;
+            },
+            waitForAuth: function () {
+                return new Promise((resolve) => {
+                    if (!firebase.apps.length) return resolve("");
+                    const unsub = firebase.auth().onAuthStateChanged((u) => {
+                        unsub();
+                        resolve(u ? JSON.stringify({ uid: u.uid, email: u.email || "" }) : "");
+                    });
+                });
+            },
+            signIn: async function (email, password) {
+                ensureFirebase();
+                const cred = await firebase.auth().signInWithEmailAndPassword(email, password);
+                return JSON.stringify({ uid: cred.user.uid, email: cred.user.email || "" });
+            },
+            signUp: async function (email, password) {
+                ensureFirebase();
+                const cred = await firebase.auth().createUserWithEmailAndPassword(email, password);
+                return JSON.stringify({ uid: cred.user.uid, email: cred.user.email || "" });
+            },
+            sendPasswordReset: async function (email) {
+                ensureFirebase();
+                await firebase.auth().sendPasswordResetEmail(email);
+            },
+            signOut: async function () {
+                ensureFirebase();
+                await firebase.auth().signOut();
+            },
+            getJson: async function (path) {
+                ensureFirebase();
+                const snap = await firebase.database().ref(path).once("value");
+                const val = snap.val();
+                return val === null || val === undefined ? "" : JSON.stringify(val);
+            },
+            setJson: async function (path, jsonStr) {
+                ensureFirebase();
+                await firebase.database().ref(path).set(JSON.parse(jsonStr));
+            },
+            removePath: async function (path) {
+                ensureFirebase();
+                await firebase.database().ref(path).remove();
+            },
+            newKey: function (path) {
+                ensureFirebase();
+                return firebase.database().ref(path).push().key;
+            }
+        };
+    </script>
+</body>
+</html>
