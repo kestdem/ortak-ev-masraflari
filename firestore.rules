@@ -1,0 +1,122 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {uid}
+// Fields:
+//   - houseId: string (required, 1..128 chars) - active house ID for user
+//
+// Collection: inviteIndex
+// Document ID: {inviteHash} (64-char SHA-256 hex)
+// Fields:
+//   - houseId: string (required, 1..128 chars)
+//   - createdBy: string (required, immutable, == request.auth.uid)
+//
+// Collection: houses
+// Document ID: {houseId}
+// Fields:
+//   - salt: string (required, 1..128 chars)
+//   - metaEncrypted: map { iv: string, ciphertext: string } (required)
+//   - memberUids: list<string> (required, 1..50 items)
+//   - createdBy: string (required, immutable)
+//
+// Subcollections: houses/{houseId}/members/{uid}, expenses/{id}, settlements/{id}
+// Fields:
+//   - iv: string (required, 1..64 chars)
+//   - ciphertext: string (required, 1..32768 chars)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isValidEnvelope(data) {
+      return data.keys().hasAll(['iv', 'ciphertext'])
+        && data.keys().hasOnly(['iv', 'ciphertext'])
+        && data.iv is string && data.iv.size() > 0 && data.iv.size() <= 64
+        && data.ciphertext is string && data.ciphertext.size() > 0 && data.ciphertext.size() <= 32768;
+    }
+
+    function isValidUserDoc(data) {
+      return data.keys().hasAll(['houseId'])
+        && data.keys().hasOnly(['houseId'])
+        && data.houseId is string && data.houseId.size() > 0 && data.houseId.size() <= 128;
+    }
+
+    function isValidInviteDoc(data) {
+      return data.keys().hasAll(['houseId', 'createdBy'])
+        && data.keys().hasOnly(['houseId', 'createdBy'])
+        && data.houseId is string && data.houseId.size() > 0 && data.houseId.size() <= 128
+        && data.createdBy is string && data.createdBy == request.auth.uid;
+    }
+
+    function isValidHouseDoc(data) {
+      return data.keys().hasAll(['salt', 'metaEncrypted', 'memberUids', 'createdBy'])
+        && data.keys().hasOnly(['salt', 'metaEncrypted', 'memberUids', 'createdBy'])
+        && data.salt is string && data.salt.size() > 0 && data.salt.size() <= 128
+        && data.metaEncrypted is map && isValidEnvelope(data.metaEncrypted)
+        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50
+        && data.createdBy is string && data.createdBy.size() > 0;
+    }
+
+    function isHouseMember(houseId) {
+      return isAuthenticated()
+        && request.auth.uid in get(/databases/$(database)/documents/houses/$(houseId)).data.memberUids;
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidUserDoc(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    match /inviteIndex/{inviteHash} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidInviteDoc(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /houses/{houseId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && isValidHouseDoc(request.resource.data)
+        && request.auth.uid in request.resource.data.memberUids
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAuthenticated()
+        && isValidHouseDoc(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.salt == resource.data.salt
+        && (request.auth.uid in resource.data.memberUids || request.auth.uid in request.resource.data.memberUids);
+      allow delete: if false;
+
+      match /members/{memberUid} {
+        allow read: if isHouseMember(houseId);
+        allow create, update: if isHouseMember(houseId) && isValidEnvelope(request.resource.data);
+        allow delete: if isHouseMember(houseId);
+      }
+
+      match /expenses/{expenseId} {
+        allow read: if isHouseMember(houseId);
+        allow create, update: if isHouseMember(houseId) && isValidEnvelope(request.resource.data);
+        allow delete: if isHouseMember(houseId);
+      }
+
+      match /settlements/{settlementId} {
+        allow read: if isHouseMember(houseId);
+        allow create, update: if isHouseMember(houseId) && isValidEnvelope(request.resource.data);
+        allow delete: if isHouseMember(houseId);
+      }
+    }
+  }
+}

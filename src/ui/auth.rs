@@ -1,6 +1,8 @@
 use leptos::*;
 
-use crate::firebase::{fetch_user_house_id, send_password_reset, sign_in, sign_up};
+use crate::firebase::{
+    fetch_user_house_id, send_password_reset, sign_in, sign_in_with_google, sign_up,
+};
 use crate::state::{t, AppState, Lang, Theme};
 
 #[component]
@@ -99,6 +101,25 @@ pub fn AuthView(state: AppState) -> impl IntoView {
         });
     };
 
+    let on_google = move |_| {
+        if busy.get() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            match sign_in_with_google().await {
+                Ok(user) => {
+                    if let Ok(Some(hid)) = fetch_user_house_id(&user.uid).await {
+                        state.house_id.set(Some(hid));
+                    }
+                    state.user.set(Some(user));
+                }
+                Err(err) => state.notify(err, true),
+            }
+            busy.set(false);
+        });
+    };
+
     view! {
         <div class="auth-container">
             <div class="auth-card">
@@ -190,6 +211,18 @@ pub fn AuthView(state: AppState) -> impl IntoView {
                         }}
                     </button>
                 </form>
+
+                <div style="margin-top: 0.75rem;">
+                    <button
+                        type="button"
+                        class="action-btn secondary"
+                        style="width: 100%; justify-content: center;"
+                        disabled=move || busy.get()
+                        on:click=on_google
+                    >
+                        {move || t(state.lang.get(), "Google ile Giriş Yap", "Sign in with Google")}
+                    </button>
+                </div>
             </div>
         </div>
     }

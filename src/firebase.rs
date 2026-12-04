@@ -13,6 +13,25 @@ pub struct AuthUser {
     pub email: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct UserDoc {
+    #[serde(rename = "houseId")]
+    house_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct InviteDoc {
+    #[serde(rename = "houseId")]
+    house_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HouseDoc {
+    salt: String,
+    #[serde(rename = "metaEncrypted")]
+    meta_encrypted: EncryptedEnvelope,
+}
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = evkasaBridge, catch)]
@@ -27,20 +46,29 @@ extern "C" {
     #[wasm_bindgen(js_namespace = evkasaBridge, js_name = signUp)]
     fn sign_up_js(email: &str, password: &str) -> js_sys::Promise;
 
+    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = signInWithGoogle)]
+    fn sign_in_with_google_js() -> js_sys::Promise;
+
     #[wasm_bindgen(js_namespace = evkasaBridge, js_name = sendPasswordReset)]
     fn send_password_reset_js(email: &str) -> js_sys::Promise;
 
     #[wasm_bindgen(js_namespace = evkasaBridge, js_name = signOut)]
     fn sign_out_js() -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = getJson)]
-    fn get_json_js(path: &str) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = getDocJson)]
+    fn get_doc_json_js(path: &str) -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = setJson)]
-    fn set_json_js(path: &str, json_str: &str) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = setDocJson)]
+    fn set_doc_json_js(path: &str, json_str: &str) -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = removePath)]
-    fn remove_path_js(path: &str) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = addHouseMemberUid)]
+    fn add_house_member_uid_js(house_id: &str, uid: &str) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = getCollectionJson)]
+    fn get_collection_json_js(path: &str) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_namespace = evkasaBridge, js_name = deleteDocPath)]
+    fn delete_doc_path_js(path: &str) -> js_sys::Promise;
 
     #[wasm_bindgen(js_namespace = evkasaBridge, js_name = newKey)]
     fn new_key_js(path: &str) -> String;
@@ -92,6 +120,11 @@ pub async fn sign_up(email: &str, password: &str) -> Result<AuthUser, String> {
     serde_json::from_str(&s).map_err(|e| e.to_string())
 }
 
+pub async fn sign_in_with_google() -> Result<AuthUser, String> {
+    let s = await_string(sign_in_with_google_js()).await?;
+    serde_json::from_str(&s).map_err(|e| e.to_string())
+}
+
 pub async fn send_password_reset(email: &str) -> Result<(), String> {
     await_unit(send_password_reset_js(email)).await
 }
@@ -105,12 +138,12 @@ pub fn generate_record_id(house_id: &str, node: &str) -> String {
 }
 
 pub async fn fetch_user_house_id(uid: &str) -> Result<Option<String>, String> {
-    let raw = await_string(get_json_js(&format!("users/{uid}/houseId"))).await?;
+    let raw = await_string(get_doc_json_js(&format!("users/{uid}"))).await?;
     if raw.is_empty() {
         return Ok(None);
     }
-    let id: String = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    Ok(Some(id))
+    let doc: UserDoc = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    Ok(Some(doc.house_id))
 }
 
 pub async fn create_house(
@@ -139,31 +172,40 @@ pub async fn create_house(
     let meta_env =
         encrypt_json(&key, &meta).map_err(|_| "Ev bilgisi şifrelenemedi".to_string())?;
 
-    // Order matters for Firebase rules: member node is written with house creation
-    let house_init = serde_json::json!({
+    let house_doc = serde_json::json!({
         "salt": salt,
         "metaEncrypted": meta_env,
-        "members": {
-            uid: member_env
-        }
+        "memberUids": [uid],
+        "createdBy": uid
     });
 
-    await_unit(set_json_js(
+    await_unit(set_doc_json_js(
         &format!("houses/{house_id}"),
-        &house_init.to_string(),
+        &house_doc.to_string(),
+    ))
+    .await?;
+
+    await_unit(set_doc_json_js(
+        &format!("houses/{house_id}/members/{uid}"),
+        &serde_json::to_string(&member_env).unwrap(),
     ))
     .await?;
 
     let hash = invite_hash(invite_code);
-    await_unit(set_json_js(
+    let invite_doc = serde_json::json!({
+        "houseId": house_id,
+        "createdBy": uid
+    });
+    await_unit(set_doc_json_js(
         &format!("inviteIndex/{hash}"),
-        &serde_json::to_string(&house_id).unwrap(),
+        &invite_doc.to_string(),
     ))
     .await?;
 
-    await_unit(set_json_js(
-        &format!("users/{uid}/houseId"),
-        &serde_json::to_string(&house_id).unwrap(),
+    let user_doc = serde_json::json!({ "houseId": house_id });
+    await_unit(set_doc_json_js(
+        &format!("users/{uid}"),
+        &user_doc.to_string(),
     ))
     .await?;
 
@@ -176,25 +218,22 @@ pub async fn join_house(
     invite_code: &str,
 ) -> Result<(String, HouseKey), String> {
     let hash = invite_hash(invite_code);
-    let raw_id = await_string(get_json_js(&format!("inviteIndex/{hash}"))).await?;
+    let raw_id = await_string(get_doc_json_js(&format!("inviteIndex/{hash}"))).await?;
     if raw_id.is_empty() {
         return Err("Bu davet koduna ait bir ev bulunamadı".into());
     }
-    let house_id: String = serde_json::from_str(&raw_id).map_err(|e| e.to_string())?;
+    let invite_doc: InviteDoc = serde_json::from_str(&raw_id).map_err(|e| e.to_string())?;
+    let house_id = invite_doc.house_id;
 
-    let raw_salt = await_string(get_json_js(&format!("houses/{house_id}/salt"))).await?;
-    if raw_salt.is_empty() {
-        return Err("Ev tuz verisi bulunamadı".into());
+    let raw_house = await_string(get_doc_json_js(&format!("houses/{house_id}"))).await?;
+    if raw_house.is_empty() {
+        return Err("Ev verisi bulunamadı".into());
     }
-    let salt: String = serde_json::from_str(&raw_salt).map_err(|e| e.to_string())?;
-    let key = HouseKey::derive_from_invite(invite_code, &salt)
+    let house_doc: HouseDoc = serde_json::from_str(&raw_house).map_err(|e| e.to_string())?;
+    let key = HouseKey::derive_from_invite(invite_code, &house_doc.salt)
         .map_err(|_| "Geçersiz davet kodu".to_string())?;
 
-    let raw_meta =
-        await_string(get_json_js(&format!("houses/{house_id}/metaEncrypted"))).await?;
-    let meta_env: EncryptedEnvelope =
-        serde_json::from_str(&raw_meta).map_err(|_| "Ev doğrulama verisi okunamadı".to_string())?;
-    let _: HouseMeta = decrypt_json(&key, &meta_env)
+    let _: HouseMeta = decrypt_json(&key, &house_doc.meta_encrypted)
         .map_err(|_| "Davet kodu hatalı veya şifre çözülemedi".to_string())?;
 
     let member = Member {
@@ -205,15 +244,17 @@ pub async fn join_house(
     let member_env =
         encrypt_json(&key, &member).map_err(|_| "Üye bilgisi şifrelenemedi".to_string())?;
 
-    await_unit(set_json_js(
+    await_unit(add_house_member_uid_js(&house_id, uid)).await?;
+    await_unit(set_doc_json_js(
         &format!("houses/{house_id}/members/{uid}"),
         &serde_json::to_string(&member_env).unwrap(),
     ))
     .await?;
 
-    await_unit(set_json_js(
-        &format!("users/{uid}/houseId"),
-        &serde_json::to_string(&house_id).unwrap(),
+    let user_doc = serde_json::json!({ "houseId": house_id });
+    await_unit(set_doc_json_js(
+        &format!("users/{uid}"),
+        &user_doc.to_string(),
     ))
     .await?;
 
@@ -224,18 +265,14 @@ pub async fn unlock_house_with_invite(
     house_id: &str,
     invite_code: &str,
 ) -> Result<HouseKey, String> {
-    let raw_salt = await_string(get_json_js(&format!("houses/{house_id}/salt"))).await?;
-    let salt: String = serde_json::from_str(&raw_salt)
+    let raw_house = await_string(get_doc_json_js(&format!("houses/{house_id}"))).await?;
+    let house_doc: HouseDoc = serde_json::from_str(&raw_house)
         .map_err(|_| "Ev anahtar verisi bulunamadı".to_string())?;
-    let key = HouseKey::derive_from_invite(invite_code, &salt)
+    let key = HouseKey::derive_from_invite(invite_code, &house_doc.salt)
         .map_err(|_| "Geçersiz davet kodu".to_string())?;
 
-    let raw_meta =
-        await_string(get_json_js(&format!("houses/{house_id}/metaEncrypted"))).await?;
-    let meta_env: EncryptedEnvelope =
-        serde_json::from_str(&raw_meta).map_err(|_| "Ev doğrulama verisi okunamadı".to_string())?;
     let _: HouseMeta =
-        decrypt_json(&key, &meta_env).map_err(|_| "Davet kodu hatalı".to_string())?;
+        decrypt_json(&key, &house_doc.meta_encrypted).map_err(|_| "Davet kodu hatalı".to_string())?;
     Ok(key)
 }
 
@@ -246,7 +283,7 @@ pub async fn push_encrypted_record(
     env: &EncryptedEnvelope,
 ) -> Result<(), String> {
     let json = serde_json::to_string(env).map_err(|e| e.to_string())?;
-    await_unit(set_json_js(
+    await_unit(set_doc_json_js(
         &format!("houses/{house_id}/{node}/{record_id}"),
         &json,
     ))
@@ -254,14 +291,17 @@ pub async fn push_encrypted_record(
 }
 
 pub async fn delete_record(house_id: &str, node: &str, record_id: &str) -> Result<(), String> {
-    await_unit(remove_path_js(&format!("houses/{house_id}/{node}/{record_id}"))).await
+    await_unit(delete_doc_path_js(&format!(
+        "houses/{house_id}/{node}/{record_id}"
+    )))
+    .await
 }
 
 pub async fn fetch_encrypted_node(
     house_id: &str,
     node: &str,
 ) -> Result<Vec<(String, EncryptedEnvelope)>, String> {
-    let raw = await_string(get_json_js(&format!("houses/{house_id}/{node}"))).await?;
+    let raw = await_string(get_collection_json_js(&format!("houses/{house_id}/{node}"))).await?;
     if raw.is_empty() {
         return Ok(Vec::new());
     }
